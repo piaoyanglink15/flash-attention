@@ -114,6 +114,18 @@ class FlashAttentionForwardSm100:
         is_varlen_q: bool = False,
         use_2cta_instrs: bool = False,
         use_clc_scheduler: bool = False,
+        debug_print: bool = False,
+        branchless_rescale: bool = False,
+        avo_reg_rebalance: bool = False,
+        pipeline_overlap: bool = False,
+        tuned_ex2: bool = False,
+        softmax_rescale_threshold: float = 8.0,
+        split_p_arrive_frac: float = 0.75,
+        ex2_emu_freq_override: int | None = None,
+        ex2_emu_start_frg_override: int | None = None,
+        ex2_emu_res_override: int | None = None,
+        num_regs_softmax_override: int | None = None,
+        num_regs_correction_override: int | None = None,
     ):
         self.use_tma_KV = not paged_kv_non_tma
         # self.dtype = dtype
@@ -134,7 +146,7 @@ class FlashAttentionForwardSm100:
         # If split_P_arrive, the softmax warps write some columns of P first, signal to the MMA warp
         # to being the P @ V MMA, then write the rest of P and signal again. This allows some overlap
         # between compute the last couple columns of P and the P @ V MMA.
-        self.split_P_arrive = n_block_size // 4 * 3
+        self.split_P_arrive = int(n_block_size * split_p_arrive_frac)
         self.split_P_arrive = int(self.split_P_arrive / 32) * 32  # multiple of 32
         assert self.split_P_arrive % 32 == 0
         assert self.split_P_arrive < self.n_block_size
@@ -263,6 +275,17 @@ class FlashAttentionForwardSm100:
         self.tmem_total = self.tmem_o_offset[-1] + self.head_dim_v_padded
         assert self.tmem_total <= self.tmem_alloc_cols
         self.tmem_s_to_p_offset = self.n_block_size // 2
+        self.debug_print = debug_print
+        self.branchless_rescale = branchless_rescale
+        self.avo_reg_rebalance = avo_reg_rebalance
+        self.pipeline_overlap = pipeline_overlap
+        self.tuned_ex2 = tuned_ex2
+        self.softmax_rescale_threshold = softmax_rescale_threshold
+        self.ex2_emu_freq_override = ex2_emu_freq_override
+        self.ex2_emu_start_frg_override = ex2_emu_start_frg_override
+        self.ex2_emu_res_override = ex2_emu_res_override
+        self.num_regs_softmax_override = num_regs_softmax_override
+        self.num_regs_correction_override = num_regs_correction_override
         self.tmem_p_offset = [
             self.tmem_s_offset[i] + self.tmem_s_to_p_offset for i in range(2)
         ]  # 0, 128
@@ -272,7 +295,13 @@ class FlashAttentionForwardSm100:
 
         # Look up tuning config for register counts and ex2_emu params
         _tune_key = (self.use_2cta_instrs, self.is_causal, self.head_dim_padded, self.is_sm103)
-        self._tune = _TUNING_CONFIG.get(_tune_key, {})
+        self._tune = dict(_TUNING_CONFIG.get(_tune_key, {}))
+        if self.tuned_ex2 and _tune_key == (True, False, 128, False):
+            self._tune["ex2_emu_freq"] = 8
+            self._tune["ex2_emu_start_frg"] = 1
+        elif self.tuned_ex2 and _tune_key == (False, True, 128, False):
+            self._tune["ex2_emu_freq"] = 10
+            self._tune["ex2_emu_start_frg"] = 1
         if "ex2_emu_freq" in self._tune:
             self.enable_ex2_emu = self._tune["ex2_emu_freq"] > 0
         if self.head_dim_padded < 96:
@@ -280,7 +309,17 @@ class FlashAttentionForwardSm100:
             self.num_regs_correction = 64
             self.num_regs_other = 48 if not paged_kv_non_tma else 80
         else:
-            if not paged_kv_non_tma and "num_regs_softmax" in self._tune:
+            if (
+                self.avo_reg_rebalance
+                and not paged_kv_non_tma
+                and self.use_2cta_instrs
+                and not self.is_causal
+                and self.head_dim_padded == 128
+                and not self.is_sm103
+            ):
+                self.num_regs_softmax = 184
+                self.num_regs_correction = 88
+            elif not paged_kv_non_tma and "num_regs_softmax" in self._tune:
                 self.num_regs_softmax = self._tune["num_regs_softmax"]
                 self.num_regs_correction = self._tune["num_regs_correction"]
             elif not paged_kv_non_tma:
@@ -289,7 +328,14 @@ class FlashAttentionForwardSm100:
             else:
                 self.num_regs_softmax = 184
                 self.num_regs_correction = 64
+            if not paged_kv_non_tma and self.num_regs_softmax_override is not None:
+                self.num_regs_softmax = self.num_regs_softmax_override
+            if not paged_kv_non_tma and self.num_regs_correction_override is not None:
+                self.num_regs_correction = self.num_regs_correction_override
             self.num_regs_other = 512 - self.num_regs_softmax * 2 - self.num_regs_correction
+            assert self.num_regs_softmax % 8 == 0
+            assert self.num_regs_correction % 8 == 0
+            assert self.num_regs_other >= 0 and self.num_regs_other % 8 == 0
 
         self.buffer_align_bytes = 1024
 
@@ -374,6 +420,8 @@ class FlashAttentionForwardSm100:
         self.v_dtype = mV.element_type
         self.o_dtype = mO.element_type
         mQ, mK, mV, mO = [assume_tensor_aligned(t) for t in (mQ, mK, mV, mO)]
+        if const_expr(self.debug_print):
+            cute.printf("before layout transformation: mQ={}, mK={}, mV={}, mO={}", mQ.layout, mK.layout, mV.layout, mO.layout)
         Q_layout_transpose = [1, 3, 2, 0] if const_expr(mCuSeqlensQ is None) else [0, 2, 1]
         mQ = cute.make_tensor(mQ.iterator, cute.select(mQ.layout, mode=Q_layout_transpose))
         # (s_k, d, h_k, b_k) or (total_k, d, h_k) if there's cu_seqlens_k or (page_size, d, h_k, num_pages) if there's page_table
@@ -382,6 +430,8 @@ class FlashAttentionForwardSm100:
             cute.make_tensor(t.iterator, cute.select(t.layout, mode=KV_layout_transpose))
             for t in (mK, mV)
         ]
+        if const_expr(self.debug_print):
+            cute.printf("after layout transformation: mQ={}, mK={}, mV={}, mO={}", mQ.layout, mK.layout, mV.layout, mO.layout)
         if const_expr(self.is_split_kv):
             O_layout_transpose = [2, 4, 3, 1, 0] if const_expr(mCuSeqlensQ is None) else [1, 3, 2, 0]
             LSE_layout_transpose = [3, 2, 1, 0] if const_expr(mCuSeqlensQ is None) else [2, 1, 0]
@@ -391,6 +441,8 @@ class FlashAttentionForwardSm100:
             LSE_layout_transpose = [2, 1, 0] if const_expr(mCuSeqlensQ is None) else [1, 0]
             num_splits = Int32(1)
         mO = cute.make_tensor(mO.iterator, cute.select(mO.layout, mode=O_layout_transpose))
+        if const_expr(self.debug_print):
+            cute.printf("after O layout transformation: mO={}", mO.layout)
         mLSE = (
             cute.make_tensor(mLSE.iterator, cute.select(mLSE.layout, mode=LSE_layout_transpose))
             if const_expr(mLSE is not None)
@@ -414,13 +466,23 @@ class FlashAttentionForwardSm100:
             and not (self.pack_gqa and self.is_split_kv)
         )
         self.ex2_emu_freq = 0
-        self.ex2_emu_start_frg = self._tune.get("ex2_emu_start_frg", 1)
-        if const_expr(self.enable_ex2_emu):
+        self.ex2_emu_start_frg = (
+            self.ex2_emu_start_frg_override
+            if const_expr(self.ex2_emu_start_frg_override is not None)
+            else self._tune.get("ex2_emu_start_frg", 1)
+        )
+        self.ex2_emu_res = 4 if const_expr(self.ex2_emu_res_override is None) else self.ex2_emu_res_override
+        if const_expr(self.ex2_emu_freq_override is not None):
+            self.ex2_emu_freq = self.ex2_emu_freq_override
+        elif const_expr(self.enable_ex2_emu):
             self.ex2_emu_freq = self._tune.get("ex2_emu_freq", 16)
             if const_expr(
                 self.pack_gqa and self.head_dim_padded > 64 and not self.is_causal and not self.is_local
             ):
                 self.ex2_emu_freq = 32 if mCuSeqlensQ is not None or mSeqUsedQ is not None else self._tune.get("ex2_emu_freq", 10)
+        assert self.ex2_emu_res >= 0
+        if const_expr(self.ex2_emu_freq > 0):
+            assert self.ex2_emu_res <= self.ex2_emu_freq
 
         cta_group = tcgen05.CtaGroup.TWO if self.use_2cta_instrs else tcgen05.CtaGroup.ONE
         q_major_mode = tcgen05.OperandMajorMode.K
@@ -471,6 +533,17 @@ class FlashAttentionForwardSm100:
         sO_layout = sm100_utils_basic.make_smem_layout_epi(
             self.o_dtype, self.o_layout, self.epi_tile, self.q_stage
         )
+
+        if const_expr(self.debug_print):
+            print("tiled_mma_qk: {}", tiled_mma_qk)
+            print("tiled_mma_pv: {}", tiled_mma_pv)
+            print("cta_layout_vmnk: {}", cta_layout_vmnk)
+            print("sQ_layout: {}", sQ_layout)
+            print("sK_layout: {}", sK_layout)
+            print("tP_layout: {}", tP_layout)
+            print("sV_layout: {}", sV_layout)
+            print("sO_layout: {}", sO_layout)
+
         if const_expr(not self.same_hdim_kv_padded):
             # sK and sV are using the same physical smem so we need to adjust the stride so that they line up
             stride_sK = const_expr(
@@ -498,6 +571,9 @@ class FlashAttentionForwardSm100:
                     stride=(*sV_layout.outer.stride[:-1], stage_stride),
                 ),
             )
+        if const_expr(self.debug_print):
+            print("adjusted sK_layout: {}", sK_layout)
+            print("adjusted sV_layout: {}", sV_layout)
 
         if const_expr(self.pack_gqa):
             nheads_kv = mK.shape[2]
@@ -505,6 +581,9 @@ class FlashAttentionForwardSm100:
             mO = pack_gqa_layout(mO, self.qhead_per_kvhead, nheads_kv, head_idx=2)
             if const_expr(mLSE is not None):
                 mLSE = pack_gqa_layout(mLSE, self.qhead_per_kvhead, nheads_kv, head_idx=1)
+
+        if const_expr(self.debug_print):
+            print("after pack_gqa_layout: mQ={}, mO={}, mLSE={}", mQ.layout, mO.layout, mLSE.layout if const_expr(mLSE is not None) else None)
 
         self.tma_copy_bytes = {
             name: cute.size_in_bytes(mX.element_type, cute.select(layout, mode=[0, 1, 2]))
@@ -539,6 +618,11 @@ class FlashAttentionForwardSm100:
             gmem_tiled_copy_Q = copy_utils.tiled_copy_2d(
                 self.q_dtype, threads_per_row, num_load_threads, async_copy_elems, is_async=True
             )
+        
+        if const_expr(self.debug_print):
+            print("tma_atom_Q: {}", tma_atom_Q)
+            print("mQ: {}", mQ)
+            print("gmem_tiled_copy_Q: {}", gmem_tiled_copy_Q)
 
         tma_atom_K = None
         tma_atom_V = None
@@ -684,6 +768,14 @@ class FlashAttentionForwardSm100:
             raise NotImplementedError("Block sparsity + paged KV not supported on SM100")
 
         # Launch the kernel synchronously
+        if const_expr(self.debug_print):
+            print(
+                f"Launching FMHA kernel with grid={grid_dim}, "
+                f"block={[self.threads_per_cta, 1, 1]}, "
+                f"cluster={self.cluster_shape_mnk if cute.size(self.cluster_shape_mnk) > 1 else None}",
+                flush=True,
+            )
+            print(f"tiled_mma_pv: {tiled_mma_pv}", flush=True)
         self.kernel(
             mQ,
             mK,
@@ -791,6 +883,16 @@ class FlashAttentionForwardSm100:
         cta_layout_vmnk = cute.tiled_divide(
             cute.make_layout(self.cluster_shape_mnk), (tiled_mma_qk.thr_id.shape,)
         )
+
+        if const_expr(self.debug_print):
+            if cute.arch.thread_idx()[0] == 0 and cute.arch.block_idx()[0] == 0:
+                print("grid_dim: {}", cute.arch.grid_dim())
+                print("block_dim: {}", cute.arch.block_dim())
+                print("cluster_shape_mnk: {}", self.cluster_shape_mnk)
+                print("tiled_mma_qk.thr_id.shape: {}", tiled_mma_qk.thr_id.shape)
+                print("cta_layout_vmnk: {}", cta_layout_vmnk)
+                print("tiled_mma_qk: {}", tiled_mma_qk)
+
         # Setup cta/thread coordinates
         bidx, _, _ = cute.arch.block_idx()
         if const_expr(cute.size(tiled_mma_qk.thr_id.shape) == 1):
@@ -974,9 +1076,23 @@ class FlashAttentionForwardSm100:
         tStS = thr_mma_qk.make_fragment_C(cute.append(qk_acc_shape, self.s_stage))
         pv_acc_shape = thr_mma_pv.partition_shape_C(self.mma_tiler_pv[:2])
         tOtO = thr_mma_pv.make_fragment_C(cute.append(pv_acc_shape, self.q_stage))
+
+        if const_expr(self.debug_print):
+            if cute.arch.thread_idx()[0] == 0 and cute.arch.block_idx()[0] == 0:
+                print("tOtO (before make_tensor): {}", tOtO)
+                print("tStS: {}", tStS)
+
         tOtO = cute.make_tensor(tOtO.iterator + self.tmem_o_offset[0], tOtO.layout)
         tP = cute.make_tensor(tStS.iterator, tP_layout.outer)
         tOrP = thr_mma_pv.make_fragment_A(tP)[None, None, None, 0]
+
+        if const_expr(self.debug_print):
+            if cute.arch.thread_idx()[0] == 0 and cute.arch.block_idx()[0] == 0:
+                print("tOtO(after make_tensor): {}", tOtO)
+                print("tp: {}", tP)
+                print("thr_mma_pv.make_fragment_A(tP): {}", thr_mma_pv.make_fragment_A(tP))
+                print("tOrP: {}", tOrP)
+
         # Need to multiply by width ratio bc tP is in v_dtype but tmem offsets are in FP32
         tP_width_ratio = Float32.width // self.v_dtype.width
         # Need to adjust the stage stride manually since the two stages aren't contiguous in tmem
@@ -985,6 +1101,19 @@ class FlashAttentionForwardSm100:
             tOrP.iterator + self.tmem_p_offset[0] * tP_width_ratio,
             cute.append(tOrP.layout, cute.make_layout((self.s_stage,), stride=(tP_stage_stride,)))
         )
+
+        if const_expr(self.debug_print):
+            if cute.arch.thread_idx()[0] == 0 and cute.arch.block_idx()[0] == 0:
+                print("thr_mma_pv: {}", thr_mma_pv)
+                print("thr_mma_qk: {}", thr_mma_qk)
+                print("qk_acc_shape: {}", qk_acc_shape)
+                print("tStS: {}", tStS)
+                print("pv_acc_shape: {}", pv_acc_shape)
+                print("tOtO: {}", tOtO)
+                print("tP: {}", tP)
+                print("tOrP: {}", tOrP)
+                print("tP_stage_stride: {}", tP_stage_stride)
+
 
         block_info = BlockInfo(
             # This is cta_tiler, not mma_tiler_qk, since we move by block by (2 * mma_tiler[0], mma_tiler[1])
@@ -1897,7 +2026,7 @@ class FlashAttentionForwardSm100:
 
             softmax = SoftmaxSm100.create(
                 softmax_scale_log2,
-                rescale_threshold=8.0 if const_expr(self.q_dtype.width == 16) else 0.0,
+                rescale_threshold=self.softmax_rescale_threshold if const_expr(self.q_dtype.width == 16) else 0.0,
                 softmax_scale=softmax_scale,
             )
             softmax.reset()
@@ -2199,6 +2328,7 @@ class FlashAttentionForwardSm100:
             tSrS_t2r,
             tSrP_r2t,
             ex2_emu_freq=self.ex2_emu_freq if const_expr(mask_fn is None) else 0,
+            ex2_emu_res=self.ex2_emu_res,
             ex2_emu_start_frg=self.ex2_emu_start_frg,
         )
         # Sequence barrier arrive
@@ -2322,14 +2452,23 @@ class FlashAttentionForwardSm100:
                 # pipeline_sm_stats.consumer_wait_w_index_phase(0, sm_stats_consumer_phase)
                 sm_stats_barrier.arrive_and_wait_w_index(index=0 * 4 + warp_idx)
                 pipeline_sm_stats.consumer_release_w_index(0)
+                delay_stage1_initial_stats = (
+                    total_block_count > Int32(1)
+                    if const_expr(self.pipeline_overlap and self.q_stage == 2)
+                    else False
+                )
                 if const_expr(self.q_stage == 2):
                     # pipeline_sm_stats.consumer_wait_w_index_phase(1, sm_stats_consumer_phase)
-                    sm_stats_barrier.arrive_and_wait_w_index(index=1 * 4 + warp_idx)
+                    if not delay_stage1_initial_stats:
+                        sm_stats_barrier.arrive_and_wait_w_index(index=1 * 4 + warp_idx)
                 sm_stats_consumer_phase ^= 1
 
                 tSrScale_t2r = cute.make_fragment(tSrScale_t2r_shape, Float32)
                 for i in cutlass.range(total_block_count - 1, unroll=1):
                     for stage in cutlass.range_constexpr(self.q_stage):
+                        if const_expr(self.pipeline_overlap and self.q_stage == 2):
+                            if stage == 1 and i == 0 and delay_stage1_initial_stats:
+                                sm_stats_barrier.arrive_and_wait_w_index(index=1 * 4 + warp_idx)
                         # wait for S0 / S1
                         # pipeline_sm_stats.consumer_wait_w_index_phase(stage, sm_stats_consumer_phase)
                         sm_stats_barrier.arrive_and_wait_w_index(index=stage * 4 + warp_idx)
@@ -2337,14 +2476,17 @@ class FlashAttentionForwardSm100:
                         # cute.arch.fence_view_async_tmem_load()
                         # scale = tSrScale_t2r[0]
                         scale = sScale[tidx + stage * self.m_block_size]
-                        should_rescale = cute.arch.vote_ballot_sync(scale < 1.0) != 0
-                        # should_rescale = True
-                        # if tidx == 0: cute.printf("Correction scale i = %d, for stage %d: %f, should_rescale = %d\n", i, stage, scale, should_rescale)
                         # Don't need O_full anymore, since by the time softmax has signaled the correction
                         # warps, S_i must have been done, so O_i-1 must have been done as well.
                         # pipeline_o_acc.consumer_wait_w_index_phase(stage, o_corr_consumer_phase)
-                        if should_rescale:
-                            self.correction_rescale(thr_mma_pv, tOtO[None, None, None, stage], tidx, scale)
+                        if const_expr(self.branchless_rescale and not self.is_causal and not self.is_local and not self.use_block_sparsity):
+                            rescale_scale = scale if scale < 1.0 else Float32(1.0)
+                            self.correction_rescale(thr_mma_pv, tOtO[None, None, None, stage], tidx, rescale_scale)
+                        else:
+                            should_rescale = cute.arch.vote_ballot_sync(scale < 1.0) != 0
+                            # if tidx == 0: cute.printf("Correction scale i = %d, for stage %d: %f, should_rescale = %d\n", i, stage, scale, should_rescale)
+                            if should_rescale:
+                                self.correction_rescale(thr_mma_pv, tOtO[None, None, None, stage], tidx, scale)
                         # Notify mma warp that O has been rescaled
                         pipeline_s_p_o.consumer_release_w_index(stage)
                         pipeline_sm_stats.consumer_release_w_index(self.q_stage - 1 - stage)

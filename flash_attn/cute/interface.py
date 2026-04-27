@@ -459,6 +459,18 @@ def _flash_attn_fwd(
 
     requested_use_clc_scheduler = utils._get_use_clc_scheduler_default()
     requested_disable_2cta = utils._get_disable_2cta_default()
+    requested_debug_print = utils._get_debug_print_default()
+    requested_branchless_rescale = utils._get_sm100_branchless_rescale_default()
+    requested_avo_reg_rebalance = utils._get_sm100_avo_reg_rebalance_default()
+    requested_pipeline_overlap = utils._get_sm100_pipeline_overlap_default()
+    requested_tuned_ex2 = utils._get_sm100_tuned_ex2_default()
+    requested_softmax_rescale_threshold = utils._get_sm100_softmax_rescale_threshold_default()
+    requested_split_p_arrive_frac = utils._get_sm100_split_p_arrive_frac_default()
+    requested_ex2_emu_freq_override = utils._get_sm100_ex2_emu_freq_override_default()
+    requested_ex2_emu_start_frg_override = utils._get_sm100_ex2_emu_start_frg_override_default()
+    requested_ex2_emu_res_override = utils._get_sm100_ex2_emu_res_override_default()
+    requested_num_regs_softmax_override = utils._get_sm100_num_regs_softmax_override_default()
+    requested_num_regs_correction_override = utils._get_sm100_num_regs_correction_override_default()
 
     current_stream = cute.runtime.make_fake_stream(use_tvm_ffi_env_stream=True)
 
@@ -635,6 +647,18 @@ def _flash_attn_fwd(
         mma_pv_is_rs,
         intra_wg_overlap,
         requested_use_clc_scheduler,
+        requested_debug_print,
+        requested_branchless_rescale,
+        requested_avo_reg_rebalance,
+        requested_pipeline_overlap,
+        requested_tuned_ex2,
+        requested_softmax_rescale_threshold,
+        requested_split_p_arrive_frac,
+        requested_ex2_emu_freq_override,
+        requested_ex2_emu_start_frg_override,
+        requested_ex2_emu_res_override,
+        requested_num_regs_softmax_override,
+        requested_num_regs_correction_override,
         fa_logging.get_fa_log_level(),
     )
     if compile_key not in _flash_attn_fwd.compile_cache:
@@ -743,6 +767,18 @@ def _flash_attn_fwd(
                 q_subtile_factor=q_subtile_factor,
                 use_2cta_instrs=use_2cta_instrs,
                 use_clc_scheduler=requested_use_clc_scheduler,
+                debug_print=requested_debug_print,
+                branchless_rescale=requested_branchless_rescale,
+                avo_reg_rebalance=requested_avo_reg_rebalance,
+                pipeline_overlap=requested_pipeline_overlap,
+                tuned_ex2=requested_tuned_ex2,
+                softmax_rescale_threshold=requested_softmax_rescale_threshold,
+                split_p_arrive_frac=requested_split_p_arrive_frac,
+                ex2_emu_freq_override=requested_ex2_emu_freq_override,
+                ex2_emu_start_frg_override=requested_ex2_emu_start_frg_override,
+                ex2_emu_res_override=requested_ex2_emu_res_override,
+                num_regs_softmax_override=requested_num_regs_softmax_override,
+                num_regs_correction_override=requested_num_regs_correction_override,
             )
         elif arch // 10 == 12:
             # SM120 (Blackwell GeForce / DGX Spark): uses SM80 MMA with SM120 SMEM capacity

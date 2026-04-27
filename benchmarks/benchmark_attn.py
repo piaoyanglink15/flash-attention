@@ -1,4 +1,5 @@
 import argparse
+import os
 import time
 import torch
 
@@ -281,6 +282,8 @@ def parse_args():
                         help='Warmup iterations (default: 5)')
     parser.add_argument('--rep', type=int, default=10,
                         help='Repetitions per benchmark (default: 10)')
+    parser.add_argument('--seed', type=int, default=int(os.environ.get("FA_BENCH_SEED", "0")),
+                        help='Random seed for input generation (default: FA_BENCH_SEED or 0)')
     return parser.parse_args()
 
 
@@ -311,7 +314,7 @@ def main():
     active_backends = [(name, cli, fn) for name, cli, fn in BACKENDS if cli in enabled]
 
     # Parameters
-    torch.manual_seed(0)
+    torch.manual_seed(args.seed)
     dropout_p = 0.0
     dtype = torch.bfloat16
     dtype_gen = torch.bfloat16 if dtype == torch.float8_e4m3fn else dtype

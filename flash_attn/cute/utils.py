@@ -20,6 +20,11 @@ import quack.activation
 
 _MIXER_ATTRS = ("__vec_size__",)
 
+
+def _env_int_or_none(name: str) -> int | None:
+    value = os.environ.get(name, "")
+    return None if value == "" else int(value)
+
 # Obtained from sollya:
 # fpminimax(exp(x * log(2.0)), 1, [|1,24...|],[0;1],relative);
 POLY_EX2 = {
@@ -58,6 +63,34 @@ POLY_EX2 = {
 
 _fa_clc_enabled: bool = os.environ.get("FA_CLC", "0") == "1"
 _fa_disable_2cta_enabled: bool = os.environ.get("FA_DISABLE_2CTA", "0") == "1"
+_fa_debug_print_enabled: bool = os.environ.get("FA_DEBUG_PRINT", "0") == "1"
+_fa_sm100_branchless_rescale_enabled: bool = (
+    os.environ.get("FA_SM100_BRANCHLESS_RESCALE", "0") == "1"
+)
+_fa_sm100_avo_reg_rebalance_enabled: bool = (
+    os.environ.get("FA_SM100_AVO_REG_REBALANCE", "0") == "1"
+)
+_fa_sm100_pipeline_overlap_enabled: bool = (
+    os.environ.get("FA_SM100_PIPELINE_OVERLAP", "0") == "1"
+)
+_fa_sm100_tuned_ex2_enabled: bool = os.environ.get("FA_SM100_TUNED_EX2", "0") == "1"
+_fa_sm100_softmax_rescale_threshold: float = float(
+    os.environ.get("FA_SM100_SOFTMAX_RESCALE_THRESHOLD", "8.0")
+)
+_fa_sm100_split_p_arrive_frac: float = float(
+    os.environ.get("FA_SM100_SPLIT_P_ARRIVE_FRAC", "0.75")
+)
+_fa_sm100_ex2_emu_freq_override: int | None = _env_int_or_none("FA_SM100_EX2_EMU_FREQ")
+_fa_sm100_ex2_emu_start_frg_override: int | None = _env_int_or_none(
+    "FA_SM100_EX2_EMU_START_FRG"
+)
+_fa_sm100_ex2_emu_res_override: int | None = _env_int_or_none("FA_SM100_EX2_EMU_RES")
+_fa_sm100_num_regs_softmax_override: int | None = _env_int_or_none(
+    "FA_SM100_NUM_REGS_SOFTMAX"
+)
+_fa_sm100_num_regs_correction_override: int | None = _env_int_or_none(
+    "FA_SM100_NUM_REGS_CORRECTION"
+)
 
 
 def _get_use_clc_scheduler_default() -> bool:
@@ -66,6 +99,54 @@ def _get_use_clc_scheduler_default() -> bool:
 
 def _get_disable_2cta_default() -> bool:
     return _fa_disable_2cta_enabled
+
+
+def _get_debug_print_default() -> bool:
+    return _fa_debug_print_enabled
+
+
+def _get_sm100_branchless_rescale_default() -> bool:
+    return _fa_sm100_branchless_rescale_enabled
+
+
+def _get_sm100_avo_reg_rebalance_default() -> bool:
+    return _fa_sm100_avo_reg_rebalance_enabled
+
+
+def _get_sm100_pipeline_overlap_default() -> bool:
+    return _fa_sm100_pipeline_overlap_enabled
+
+
+def _get_sm100_tuned_ex2_default() -> bool:
+    return _fa_sm100_tuned_ex2_enabled
+
+
+def _get_sm100_softmax_rescale_threshold_default() -> float:
+    return _fa_sm100_softmax_rescale_threshold
+
+
+def _get_sm100_split_p_arrive_frac_default() -> float:
+    return _fa_sm100_split_p_arrive_frac
+
+
+def _get_sm100_ex2_emu_freq_override_default() -> int | None:
+    return _fa_sm100_ex2_emu_freq_override
+
+
+def _get_sm100_ex2_emu_start_frg_override_default() -> int | None:
+    return _fa_sm100_ex2_emu_start_frg_override
+
+
+def _get_sm100_ex2_emu_res_override_default() -> int | None:
+    return _fa_sm100_ex2_emu_res_override
+
+
+def _get_sm100_num_regs_softmax_override_default() -> int | None:
+    return _fa_sm100_num_regs_softmax_override
+
+
+def _get_sm100_num_regs_correction_override_default() -> int | None:
+    return _fa_sm100_num_regs_correction_override
 
 
 def _compute_base_hash(func: Callable) -> str:
