@@ -462,7 +462,6 @@ def _flash_attn_fwd(
     requested_debug_print = utils._get_debug_print_default()
     requested_branchless_rescale = utils._get_sm100_branchless_rescale_default()
     requested_avo_reg_rebalance = utils._get_sm100_avo_reg_rebalance_default()
-    requested_pipeline_overlap = utils._get_sm100_pipeline_overlap_default()
     requested_tuned_ex2 = utils._get_sm100_tuned_ex2_default()
     requested_softmax_rescale_threshold = utils._get_sm100_softmax_rescale_threshold_default()
     requested_split_p_arrive_frac = utils._get_sm100_split_p_arrive_frac_default()
@@ -650,7 +649,6 @@ def _flash_attn_fwd(
         requested_debug_print,
         requested_branchless_rescale,
         requested_avo_reg_rebalance,
-        requested_pipeline_overlap,
         requested_tuned_ex2,
         requested_softmax_rescale_threshold,
         requested_split_p_arrive_frac,
@@ -770,7 +768,6 @@ def _flash_attn_fwd(
                 debug_print=requested_debug_print,
                 branchless_rescale=requested_branchless_rescale,
                 avo_reg_rebalance=requested_avo_reg_rebalance,
-                pipeline_overlap=requested_pipeline_overlap,
                 tuned_ex2=requested_tuned_ex2,
                 softmax_rescale_threshold=requested_softmax_rescale_threshold,
                 split_p_arrive_frac=requested_split_p_arrive_frac,

@@ -70,9 +70,6 @@ _fa_sm100_branchless_rescale_enabled: bool = (
 _fa_sm100_avo_reg_rebalance_enabled: bool = (
     os.environ.get("FA_SM100_AVO_REG_REBALANCE", "0") == "1"
 )
-_fa_sm100_pipeline_overlap_enabled: bool = (
-    os.environ.get("FA_SM100_PIPELINE_OVERLAP", "0") == "1"
-)
 _fa_sm100_tuned_ex2_enabled: bool = os.environ.get("FA_SM100_TUNED_EX2", "0") == "1"
 _fa_sm100_softmax_rescale_threshold: float = float(
     os.environ.get("FA_SM100_SOFTMAX_RESCALE_THRESHOLD", "8.0")
@@ -111,10 +108,6 @@ def _get_sm100_branchless_rescale_default() -> bool:
 
 def _get_sm100_avo_reg_rebalance_default() -> bool:
     return _fa_sm100_avo_reg_rebalance_enabled
-
-
-def _get_sm100_pipeline_overlap_default() -> bool:
-    return _fa_sm100_pipeline_overlap_enabled
 
 
 def _get_sm100_tuned_ex2_default() -> bool:

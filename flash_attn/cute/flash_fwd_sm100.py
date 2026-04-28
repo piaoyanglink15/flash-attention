@@ -117,7 +117,6 @@ class FlashAttentionForwardSm100:
         debug_print: bool = False,
         branchless_rescale: bool = False,
         avo_reg_rebalance: bool = False,
-        pipeline_overlap: bool = False,
         tuned_ex2: bool = False,
         softmax_rescale_threshold: float = 8.0,
         split_p_arrive_frac: float = 0.75,
@@ -278,7 +277,6 @@ class FlashAttentionForwardSm100:
         self.debug_print = debug_print
         self.branchless_rescale = branchless_rescale
         self.avo_reg_rebalance = avo_reg_rebalance
-        self.pipeline_overlap = pipeline_overlap
         self.tuned_ex2 = tuned_ex2
         self.softmax_rescale_threshold = softmax_rescale_threshold
         self.ex2_emu_freq_override = ex2_emu_freq_override
@@ -2452,23 +2450,14 @@ class FlashAttentionForwardSm100:
                 # pipeline_sm_stats.consumer_wait_w_index_phase(0, sm_stats_consumer_phase)
                 sm_stats_barrier.arrive_and_wait_w_index(index=0 * 4 + warp_idx)
                 pipeline_sm_stats.consumer_release_w_index(0)
-                delay_stage1_initial_stats = (
-                    total_block_count > Int32(1)
-                    if const_expr(self.pipeline_overlap and self.q_stage == 2)
-                    else False
-                )
                 if const_expr(self.q_stage == 2):
                     # pipeline_sm_stats.consumer_wait_w_index_phase(1, sm_stats_consumer_phase)
-                    if not delay_stage1_initial_stats:
-                        sm_stats_barrier.arrive_and_wait_w_index(index=1 * 4 + warp_idx)
+                    sm_stats_barrier.arrive_and_wait_w_index(index=1 * 4 + warp_idx)
                 sm_stats_consumer_phase ^= 1
 
                 tSrScale_t2r = cute.make_fragment(tSrScale_t2r_shape, Float32)
                 for i in cutlass.range(total_block_count - 1, unroll=1):
                     for stage in cutlass.range_constexpr(self.q_stage):
-                        if const_expr(self.pipeline_overlap and self.q_stage == 2):
-                            if stage == 1 and i == 0 and delay_stage1_initial_stats:
-                                sm_stats_barrier.arrive_and_wait_w_index(index=1 * 4 + warp_idx)
                         # wait for S0 / S1
                         # pipeline_sm_stats.consumer_wait_w_index_phase(stage, sm_stats_consumer_phase)
                         sm_stats_barrier.arrive_and_wait_w_index(index=stage * 4 + warp_idx)
