@@ -294,7 +294,10 @@ class FlashAttentionForwardSm100:
         # Look up tuning config for register counts and ex2_emu params
         _tune_key = (self.use_2cta_instrs, self.is_causal, self.head_dim_padded, self.is_sm103)
         self._tune = dict(_TUNING_CONFIG.get(_tune_key, {}))
-        if self.tuned_ex2 and _tune_key == (True, False, 128, False):
+        if self.tuned_ex2 and not self.is_causal and self.head_dim_padded == 64 and not self.is_sm103:
+            self._tune["ex2_emu_freq"] = 8
+            self._tune["ex2_emu_start_frg"] = 1
+        elif self.tuned_ex2 and _tune_key == (True, False, 128, False):
             self._tune["ex2_emu_freq"] = 8
             self._tune["ex2_emu_start_frg"] = 1
         elif self.tuned_ex2 and _tune_key == (False, True, 128, False):
